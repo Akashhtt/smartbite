@@ -1,0 +1,1092 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SmartBite - Health Aware Food Analysis</title>
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <link rel="stylesheet" href="output.css" />
+    <link rel="manifest" href="/manifest.json">
+    <link rel="apple-touch-icon" href="/icon.png">
+    <link rel="icon" type="image/png" href="/icon.png">
+    <script type="text/javascript" src="https://unpkg.com/@zxing/library@latest"></script>
+    <script type="text/javascript" src="https://unpkg.com/@zxing/browser@latest"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f3f4f6;
+        }
+
+        .mobile-container {
+            max-width: 400px;
+            margin: 0 auto;
+            background: #ffffff;
+            min-height: 100vh;
+            position: relative;
+            box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1);
+        }
+
+        .primary-green {
+            color: #3D6A4D;
+        }
+
+        .bg-primary-green {
+            background-color: #3D6A4D;
+        }
+
+        .border-primary-green {
+            border-color: #3D6A4D;
+        }
+
+        .rounded-3xl {
+            border-radius: 1.5rem;
+        }
+
+        .shadow-soft {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.05);
+        }
+
+        input,
+        select {
+            transition: all 0.2s;
+        }
+
+        input:focus {
+            outline: none;
+            border-color: #3D6A4D;
+            box-shadow: 0 0 0 2px #3D6A4D;
+        }
+
+        .spinner {
+            border: 3px solid #f3f3f3;
+            border-top: 3px solid #3D6A4D;
+            border-radius: 50%;
+            width: 20px;
+            height: 20px;
+            animation: spin 1s linear infinite;
+        }
+
+        @keyframes spin {
+            0% {
+                transform: rotate(0deg);
+            }
+
+            100% {
+                transform: rotate(360deg);
+            }
+        }
+
+        @keyframes scan-line {
+            0% {
+                top: 0;
+            }
+
+            50% {
+                top: 100%;
+            }
+
+            100% {
+                top: 0;
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect } = React;
+        const API_URL = window.location.origin + '/api';
+
+        // UI Components
+        const Button = ({ children, onClick, className = "", variant = "primary", loading = false }) => {
+            const baseStyle = "w-full py-4 rounded-3xl font-semibold text-lg shadow-md transition-all active:scale-95 flex items-center justify-center";
+            const variants = {
+                primary: "bg-green-600 text-white hover:bg-green-700",
+                outline: "border-2 border-[#3D6A4D] text-[#3D6A4D] hover:bg-gray-50",
+                ghost: "text-gray-500 font-medium"
+            };
+            return (
+                <button onClick={onClick} disabled={loading} className={`${baseStyle} ${variants[variant]} ${className} ${loading ? 'opacity-70' : ''}`}>
+                    {loading ? <div className="spinner mr-2"></div> : null}
+                    {children}
+                </button>
+            );
+        };
+
+        const Input = ({ label, type = "text", placeholder, value, onChange, icon }) => (
+            <div className="mb-4">
+                {label && <label className="block text-xs font-bold text-gray-400 mb-2 ml-4 uppercase tracking-wider">{label}</label>}
+                <div className="relative">
+                    <input
+                        type={type}
+                        placeholder={placeholder}
+                        value={value}
+                        onChange={onChange}
+                        className="w-full px-6 py-4 bg-white border border-gray-100 rounded-3xl shadow-soft text-gray-700 placeholder-gray-300 focus:border-[#3D6A4D] transition-all"
+                    />
+                    {icon && <div className="absolute right-6 top-1/2 -translate-y-1/2 text-gray-300">{icon}</div>}
+                </div>
+            </div>
+        );
+
+        const Select = ({ label, options, value, onChange }) => (
+            <div className="mb-4">
+                {label && <label className="block text-xs font-bold text-gray-400 mb-2 ml-4 uppercase tracking-wider">{label}</label>}
+                <div className="relative">
+                    <select
+                        value={value}
+                        onChange={onChange}
+                        className="w-full px-6 py-4 bg-white border border-gray-100 rounded-full shadow-soft text-gray-700 appearance-none focus:border-[#3D6A4D]"
+                    >
+                        {options.map(opt => <option key={opt} value={opt}>{opt}</option>)}
+                    </select>
+                    <div className="absolute right-6 top-1/2 -translate-y-1/2 text-gray-300 pointer-events-none">
+                        <i data-lucide="chevron-down" className="w-5 h-5"></i>
+                    </div>
+                </div>
+            </div>
+        );
+
+        // App Logic
+        const App = () => {
+            const [page, setPage] = useState('login');
+            const [user, setUser] = useState(null);
+            const [loading, setLoading] = useState(false);
+            const [error, setError] = useState('');
+
+            useEffect(() => {
+                const storedUser = localStorage.getItem('user');
+                if (storedUser) {
+                    const u = JSON.parse(storedUser);
+                    setUser(u);
+                    setPage('home');
+                }
+            }, []);
+
+            const [scannedBarcode, setScannedBarcode] = useState(null);
+
+            const handleLogin = async (email, password) => {
+                setLoading(true);
+                setError('');
+                try {
+                    const res = await fetch(`${API_URL}/auth/login`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ email, password })
+                    });
+                    const data = await res.json();
+                    if (res.ok) {
+                        setUser(data.user);
+                        localStorage.setItem('user', JSON.stringify(data.user));
+                        setPage('home');
+                    } else {
+                        setError(data.error);
+                    }
+                } catch (err) {
+                    setError('Failed to connect to server. Is it running?');
+                } finally {
+                    setLoading(false);
+                }
+            };
+
+            const handleSignup = async (formData) => {
+                setLoading(true);
+                setError('');
+                try {
+                    const res = await fetch(`${API_URL}/auth/signup`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(formData)
+                    });
+                    const data = await res.json();
+                    if (res.ok) {
+                        setUser(data.user);
+                        localStorage.setItem('user', JSON.stringify(data.user));
+                        setPage('profile'); // Go to profile to finish setup
+                    } else {
+                        setError(data.error);
+                    }
+                } catch (err) {
+                    setError('Failed to connect to server.');
+                } finally {
+                    setLoading(false);
+                }
+            };
+
+            const handleUpdateProfile = async (updates) => {
+                setLoading(true);
+                try {
+                    const res = await fetch(`${API_URL}/user/${user.email}`, {
+                        method: 'PUT',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(updates)
+                    });
+                    if (res.ok) {
+                        const updatedUser = { ...user, ...updates };
+                        setUser(updatedUser);
+                        localStorage.setItem('user', JSON.stringify(updatedUser));
+                        setPage('home');
+                    }
+                } catch (err) {
+                    console.error(err);
+                } finally {
+                    setLoading(false);
+                }
+            };
+
+            const handleLogout = () => {
+                localStorage.removeItem('user');
+                setUser(null);
+                setPage('login');
+            };
+
+            // Pages
+            const LoginPage = () => {
+                const [email, setEmail] = useState('');
+                const [password, setPassword] = useState('');
+                return (
+                    <div className="p-8 flex flex-col h-screen justify-center">
+                        <div className="text-center mb-12">
+                            <h1 className="text-5xl font-extrabold text-[#3D6A4D] tracking-tight">SmartBite</h1>
+                        </div>
+                        {error && <div className="bg-red-50 text-red-500 p-3 rounded-xl mb-4 text-center text-sm font-bold">{error}</div>}
+                        <Input label="Email" placeholder="email@example.com" value={email} onChange={e => setEmail(e.target.value)} />
+                        <Input label="Password" type="password" placeholder="••••••••" value={password} onChange={e => setPassword(e.target.value)} icon={<i data-lucide="eye" className="w-5 h-5"></i>} />
+                        <Button onClick={() => handleLogin(email, password)} loading={loading}>Login</Button>
+                        <div className="mt-auto text-center py-8">
+                            <p className="text-gray-500">Don't have an account? <span onClick={() => setPage('signup')} className="text-[#3D6A4D] font-bold cursor-pointer">Sign Up</span></p>
+                        </div>
+                    </div>
+                );
+            };
+
+            const SignUpPage = () => {
+                const [form, setForm] = useState({ name: '', email: '', password: '', age: '', gender: 'Male', diet: 'Normal', bp: 'Normal', diabetes: 'None', cholesterol: 'Normal' });
+                return (
+                    <div className="p-8 flex flex-col min-h-screen">
+                        <div className="flex items-center mb-8">
+                            <button onClick={() => setPage('login')} className="flex items-center text-gray-400 font-semibold">
+                                <i data-lucide="arrow-left" className="w-5 h-5 mr-1"></i> Back to Login
+                            </button>
+                        </div>
+                        <h2 className="text-3xl font-bold text-gray-800 mb-8">Create Account</h2>
+                        {error && <div className="bg-red-50 text-red-500 p-3 rounded-xl mb-4 text-center text-sm font-bold">{error}</div>}
+                        <Input label="Full Name" placeholder="John Doe" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
+                        <Input label="Email" placeholder="johndoe@example.com" value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} />
+                        <Input label="Password" type="password" placeholder="••••••••" value={form.password} onChange={e => setForm({ ...form, password: e.target.value })} />
+                        <Input label="Age" placeholder="25" value={form.age} onChange={e => setForm({ ...form, age: e.target.value })} />
+                        <Button className="mt-4" onClick={() => handleSignup(form)} loading={loading}>Sign Up</Button>
+                    </div>
+                );
+            };
+
+            const ProfilePage = () => {
+                const [form, setForm] = useState(user || {});
+                return (
+                    <div className="p-6 pb-24 overflow-y-auto max-h-screen">
+                        <div className="flex items-center text-[#3D6A4D] font-bold mb-6">
+                            <i data-lucide="user" className="w-5 h-5 mr-2"></i> BASIC INFO
+                        </div>
+                        <div className="grid grid-cols-2 gap-4">
+                            <Input label="Age" placeholder="28" value={form.age} onChange={(e) => setForm({ ...form, age: e.target.value })} />
+                            <Select label="Gender" options={['Male', 'Female']} value={form.gender} onChange={(e) => setForm({ ...form, gender: e.target.value })} />
+                        </div>
+
+                        <div className="flex items-center text-[#3D6A4D] font-bold mt-8 mb-6">
+                            <i data-lucide="activity" className="w-5 h-5 mr-2"></i> MEDICAL STATUS
+                        </div>
+                        <Select label="Blood Pressure" options={['Normal', 'High', 'Low']} value={form.bp} onChange={(e) => setForm({ ...form, bp: e.target.value })} />
+                        <Select label="Diabetes" options={['None', 'Type 1', 'Type 2', 'Pre-diabetic']} value={form.diabetes} onChange={(e) => setForm({ ...form, diabetes: e.target.value })} />
+                        <Select label="Cholesterol" options={['Normal', 'Borderline', 'High']} value={form.cholesterol} onChange={(e) => setForm({ ...form, cholesterol: e.target.value })} />
+
+                        <div className="flex items-center text-[#3D6A4D] font-bold mt-8 mb-6">
+                            <i data-lucide="alert-circle" className="w-5 h-5 mr-2"></i> RESTRICTIONS
+                        </div>
+                        <Input label="Food Allergies" placeholder="Peanuts,..." value={form.allergies} onChange={(e) => setForm({ ...form, allergies: e.target.value })} />
+                        <Select label="Diet Type" options={['Normal', 'Vegan', 'Keto', 'Paleo', 'Vegetarian']} value={form.diet} onChange={(e) => setForm({ ...form, diet: e.target.value })} />
+
+                        <div className="flex gap-4 mt-8">
+                            <Button variant="ghost" onClick={() => setPage('home')}>Cancel</Button>
+                            <Button className="flex items-center justify-center" onClick={() => handleUpdateProfile(form)} loading={loading}>
+                                <i data-lucide="save" className="w-5 h-5 mr-2"></i> Save Profile
+                            </Button>
+                        </div>
+                    </div>
+                );
+            };
+
+            const HomePage = () => (
+                <div className="p-6 bg-[#DCEDC8] min-h-screen">
+                    <div className="flex items-center justify-between mb-8 p-6 bg-white rounded-3xl border border-gray-100 shadow-soft">
+                        <div className="flex items-center">
+                            <div className="w-12 h-12 bg-green-100 rounded-full flex items-center justify-center text-[#3D6A4D] font-bold mr-3 border border-green-200">
+                                {user?.name?.[0] || 'U'}
+                            </div>
+                            <div>
+                                <h3 className="text-xs text-gray-400 font-bold uppercase tracking-widest">Hi, {user?.name}</h3>
+                                <p className="text-sm text-gray-400 font-bold uppercase">Welcome Back</p>
+                            </div>
+                        </div>
+                        <div onClick={handleLogout} className="text-[#960018] cursor-pointer hover:text-red-700 transition-colors mr-2">
+                            <i data-lucide="log-out" className="w-6 h-6"></i>
+                        </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-4 mb-8">
+                        <div className="bg-white p-6 rounded-3xl border border-gray-100 shadow-soft">
+                            <p className="text-[10px] uppercase font-bold text-gray-400 mb-1">Diet</p>
+                            <p className="text-lg font-bold text-gray-800">{user?.diet || 'Normal'}</p>
+                        </div>
+                        <div className="bg-white p-6 rounded-3xl border border-gray-100 shadow-soft">
+                            <p className="text-[10px] uppercase font-bold text-gray-400 mb-1">BP Level</p>
+                            <p className="text-lg font-bold text-gray-800">{user?.bp || 'Normal'}</p>
+                        </div>
+                    </div>
+
+                    <div className="bg-white p-10 rounded-[3rem] shadow-soft border border-gray-100 text-center mb-8 cursor-pointer active:scale-95 transition-all" onClick={() => setPage('scanner')}>
+                        <div className="w-20 h-20 bg-[#3D6A4D] rounded-3xl mx-auto mb-6 flex items-center justify-center shadow-lg shadow-green-200">
+                            <i data-lucide="scan-line" className="text-white w-10 h-10"></i>
+                        </div>
+                        <h2 className="text-2xl font-bold text-gray-800 mb-1 tracking-tight">Scan Food Barcode</h2>
+                        <p className="text-gray-400 text-sm">Tap to start scanning</p>
+                    </div>
+
+                    {/* Navigation Bar */}
+                    <div className="fixed bottom-6 left-1/2 -translate-x-1/2 w-[220px] bg-white rounded-full h-20 shadow-xl flex items-center justify-around px-8 border border-gray-100">
+                        <div onClick={() => setPage('home')} className="bg-green-100 p-3 rounded-2xl cursor-pointer">
+                            <i data-lucide="home" className="text-[#3D6A4D] w-6 h-6"></i>
+                        </div>
+                        <div onClick={() => setPage('profile')} className="p-3 rounded-2xl cursor-pointer">
+                            <i data-lucide="user" className="text-gray-300 w-6 h-6"></i>
+                        </div>
+                    </div>
+                </div>
+            );
+
+            const ResultPage = ({ barcode }) => {
+                const [productData, setProductData] = useState(null);
+                const [loading, setLoading] = useState(true);
+                const [error, setError] = useState('');
+
+                useEffect(() => {
+                    if (!barcode) {
+                        setError("No barcode provided.");
+                        setLoading(false);
+                        return;
+                    }
+
+                    const fetchProduct = async () => {
+                        try {
+                            // Using Open Food Facts API
+                            const res = await fetch(`https://world.openfoodfacts.org/api/v0/product/${barcode}.json`);
+                            const data = await res.json();
+
+                            if (data.status === 1) {
+                                setProductData(data.product);
+                            } else {
+                                // Fallback to UPCitemdb
+                                try {
+                                    const fallbackRes = await fetch(`https://api.upcitemdb.com/prod/trial/lookup?upc=${barcode}`);
+                                    const fallbackData = await fallbackRes.json();
+
+                                    if (fallbackData.code === 'OK' && fallbackData.items && fallbackData.items.length > 0) {
+                                        const item = fallbackData.items[0];
+                                        setProductData({
+                                            product_name: item.title,
+                                            brands: item.brand || 'Unknown Brand',
+                                            image_url: item.images && item.images.length > 0 ? item.images[0] : null,
+                                            ingredients_text_en: item.description || '',
+                                            nutriments: {}, // No nutritional data available
+                                            allergens_tags: [],
+                                            additives_tags: [],
+                                            ingredients_analysis_tags: [],
+                                            _fallback: true // Flag to indicate missing nutritional data
+                                        });
+                                    } else {
+                                        setError("Product not found in the database. It might be local or unscannable.");
+                                    }
+                                } catch (fallbackErr) {
+                                    console.error("Fallback error:", fallbackErr);
+                                    setError("Product not found in the database. It might be local or unscannable.");
+                                }
+                            }
+                        } catch (err) {
+                            console.error(err);
+                            setError("Failed to fetch product data. Check your network.");
+                        } finally {
+                            setLoading(false);
+                        }
+                    };
+
+                    fetchProduct();
+                }, [barcode]);
+
+                // Analysis logic based on user profile
+                const analyzeProduct = () => {
+                    if (!productData) return null;
+
+                    let warnings = [];
+                    let score = "GOOD"; // GOOD, MODERATE, BAD
+                    let colorClass = "bg-[#3D6A4D]"; // Green
+
+                    const p = productData;
+                    const fat = p.nutriments?.fat_100g || 0;
+                    const sugar = p.nutriments?.sugars_100g || 0;
+                    const salt = p.nutriments?.salt_100g || 0;
+
+                    const pAllergies = p.allergens_tags || [];
+                    const pAdditives = p.additives_tags || [];
+
+                    // 1. Allergies Check
+                    if (user?.allergies) {
+                        const userAllergies = user.allergies.toLowerCase().split(',').map(a => a.trim());
+                        const hasAllergen = pAllergies.some(a => userAllergies.some(ua => a.toLowerCase().includes(ua)));
+                        const hasIngredientAllergy = p.ingredients_text_en?.toLowerCase().includes(user.allergies.toLowerCase());
+                        if (hasAllergen || hasIngredientAllergy) {
+                            warnings.push(`Contains potential allergens: ${user.allergies}.`);
+                            score = "BAD";
+                        }
+                    }
+
+                    // 2. Diabetic/Sugar Check
+                    if (user?.diabetes && user.diabetes !== 'None') {
+                        if (sugar > 10) {
+                            warnings.push(`High in sugar (${sugar}g/100g). Not recommended for diabetics.`);
+                            score = score === "BAD" ? "BAD" : "MODERATE";
+                            if (sugar > 22) score = "BAD";
+                        }
+                    } else if (sugar > 22) {
+                        warnings.push(`Very high in sugar.`);
+                        score = score === "BAD" ? "BAD" : "MODERATE";
+                    }
+
+                    // 3. Blood Pressure / Salt Check
+                    if (user?.bp === 'High') {
+                        if (salt > 1.0) {
+                            warnings.push(`High in salt/sodium (${salt}g/100g). Bad for blood pressure.`);
+                            score = "BAD";
+                        }
+                    }
+
+                    // 4. Cholesterol / Fat Check
+                    if (user?.cholesterol === 'High' || user?.cholesterol === 'Borderline') {
+                        const satFat = p.nutriments?.['saturated-fat_100g'] || 0;
+                        if (satFat > 4) {
+                            warnings.push(`High in saturated fat (${satFat}g/100g). Bad for cholesterol.`);
+                            score = "BAD";
+                        }
+                    }
+
+                    // 5. Diet Check (Vegan/Vegetarian)
+                    if (user?.diet === 'Vegan' || user?.diet === 'Vegetarian') {
+                        const isVegan = p.ingredients_analysis_tags?.includes('en:vegan');
+                        const isVegetarian = p.ingredients_analysis_tags?.includes('en:vegetarian');
+
+                        if (user.diet === 'Vegan' && isVegan === false) {
+                            warnings.push("Contains non-vegan ingredients.");
+                            score = "BAD";
+                        }
+                        if (user.diet === 'Vegetarian' && isVegetarian === false) {
+                            warnings.push("Contains non-vegetarian ingredients.");
+                            score = "BAD";
+                        }
+                    }
+
+                    // Check Additives Count
+                    if (pAdditives.length > 5) {
+                        warnings.push(`Highly processed: contains ${pAdditives.length} additives.`);
+                        score = score === "BAD" ? "BAD" : "MODERATE";
+                    }
+
+                    if (p._fallback) {
+                        warnings = ["⚠️ Nutritional data not available for this product. Only basic information was found."];
+                        colorClass = "bg-blue-500";
+                    } else if (warnings.length === 0) {
+                        warnings.push("Looks safe based on your profile!");
+                    }
+
+                    if (score === "MODERATE" && !p._fallback) colorClass = "bg-orange-500";
+                    if (score === "BAD" && !p._fallback) colorClass = "bg-[#960018]";
+
+                    return { score: p._fallback ? "INFO" : score, colorClass, warnings };
+                };
+
+                const analysis = analyzeProduct();
+
+                return (
+                    <div className="p-4 pt-10 min-h-screen bg-gray-50 flex flex-col">
+                        {loading && (
+                            <div className="flex-1 flex flex-col items-center justify-center">
+                                <div className="spinner mb-4 w-12 h-12 border-4"></div>
+                                <p className="text-gray-500 font-medium animate-pulse">Analyzing Product & Ingredients...</p>
+                            </div>
+                        )}
+
+                        {!loading && error && (
+                            <div className="flex-1 flex flex-col items-center justify-center text-center p-6">
+                                <div className="w-20 h-20 bg-red-100 text-red-500 rounded-full flex items-center justify-center mb-6 shadow-lg">
+                                    <i data-lucide="scan-line" className="w-10 h-10"></i>
+                                </div>
+                                <h3 className="text-2xl font-bold text-gray-800 mb-2">Not Found</h3>
+                                <p className="text-gray-500 mb-8">{error}</p>
+                                <Button onClick={() => setPage('scanner')}>Try Another Product</Button>
+                            </div>
+                        )}
+
+                        {!loading && !error && productData && analysis && (
+                            <>
+                                <div className={`${analysis.colorClass} rounded-3xl p-6 relative overflow-hidden mb-6 shadow-lg`}>
+                                    <div className="flex items-start justify-between relative z-10">
+                                        <div className="flex items-start">
+                                            <div className="w-12 h-12 bg-white/20 rounded-2xl flex items-center justify-center mr-4 backdrop-blur-sm shadow-sm">
+                                                {analysis.score === 'GOOD' && <i data-lucide="check-circle" className="text-white w-8 h-8"></i>}
+                                                {analysis.score === 'MODERATE' && <i data-lucide="alert-triangle" className="text-white w-8 h-8"></i>}
+                                                {analysis.score === 'BAD' && <i data-lucide="octagon-alert" className="text-white w-8 h-8"></i>}
+                                            </div>
+                                            <div>
+                                                <h2 className="text-2xl font-black text-white tracking-widest leading-none">{analysis.score}</h2>
+                                                <p className="text-white/90 font-medium text-sm mt-1 line-clamp-1">{productData.product_name || 'Unknown Product'}</p>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    {/* Background decorative elements */}
+                                    <div className="absolute top-0 right-0 w-32 h-32 bg-white/10 rounded-full -translate-y-1/2 translate-x-1/2 blur-2xl"></div>
+                                    <div className="absolute bottom-0 left-0 w-24 h-24 bg-black/10 rounded-full translate-y-1/2 -translate-x-1/2 blur-xl"></div>
+                                </div>
+
+                                <div className="bg-white rounded-[2rem] p-8 shadow-soft border border-gray-50 flex-1 flex flex-col overflow-y-auto">
+                                    <h3 className="text-xl font-bold text-gray-800 mb-4 leading-snug">
+                                        {analysis.score === 'GOOD' ? "Great Choice!" : "Review Required"}
+                                    </h3>
+
+                                    <div className="space-y-4 mb-8">
+                                        {analysis.warnings.map((w, idx) => (
+                                            <div key={idx} className="flex items-start bg-gray-50 p-4 rounded-2xl border border-gray-100">
+                                                <i data-lucide={analysis.score === 'GOOD' ? "check" : "alert-circle"}
+                                                    className={`w-5 h-5 mr-3 shrink-0 mt-0.5 ${analysis.score === 'GOOD' ? 'text-green-500' : 'text-orange-500'}`}></i>
+                                                <p className="text-gray-600 text-sm leading-relaxed">{w}</p>
+                                            </div>
+                                        ))}
+                                    </div>
+
+                                    <div className="mt-4">
+                                        <p className="text-xs uppercase font-bold text-gray-400 mb-2 tracking-wider ml-1">Key Nutriments (per 100g)</p>
+                                        <div className="grid grid-cols-3 gap-2">
+                                            <div className="bg-gray-50 rounded-xl p-3 text-center border border-gray-100">
+                                                <span className="block text-[10px] text-gray-400 font-bold">SUGAR</span>
+                                                <span className="block text-sm font-bold text-gray-700">{productData.nutriments?.sugars_100g?.toFixed(1) || '?'}g</span>
+                                            </div>
+                                            <div className="bg-gray-50 rounded-xl p-3 text-center border border-gray-100">
+                                                <span className="block text-[10px] text-gray-400 font-bold">FAT</span>
+                                                <span className="block text-sm font-bold text-gray-700">{productData.nutriments?.fat_100g?.toFixed(1) || '?'}g</span>
+                                            </div>
+                                            <div className="bg-gray-50 rounded-xl p-3 text-center border border-gray-100">
+                                                <span className="block text-[10px] text-gray-400 font-bold">SALT</span>
+                                                <span className="block text-sm font-bold text-gray-700">{productData.nutriments?.salt_100g?.toFixed(1) || '?'}g</span>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <div className="mt-auto pt-8 text-center border-t border-gray-50">
+                                        <button onClick={() => setPage('home')} className="text-gray-400 hover:text-gray-600 transition-colors font-bold text-sm tracking-wide">Back to Home</button>
+                                    </div>
+                                </div>
+                            </>
+                        )}
+
+                        {/* Static Bottom Nav */}
+                        <div className="mt-8 flex justify-center mb-6">
+                            <div className="w-[180px] bg-white rounded-full h-16 shadow-lg flex items-center justify-around px-6 border border-gray-100">
+                                <div onClick={() => setPage('home')} className="p-3 rounded-2xl cursor-pointer">
+                                    <i data-lucide="home" className="text-gray-300 w-6 h-6 hover:text-[#3D6A4D] transition-colors"></i>
+                                </div>
+                                <div onClick={() => setPage('scanner')} className="p-3 rounded-2xl cursor-pointer">
+                                    <i data-lucide="scan-line" className="text-gray-300 w-6 h-6 hover:text-[#3D6A4D] transition-colors"></i>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                );
+            };
+
+            useEffect(() => {
+                lucide.createIcons();
+            }, [page]);
+
+            // Real Camera Scanner Page
+            const ScannerPage = () => {
+                const videoRef = React.useRef(null);
+                const [error, setError] = useState('');
+                const [devices, setDevices] = useState([]);
+                const [activeDeviceIndex, setActiveDeviceIndex] = useState(0);
+                const [isManualInput, setIsManualInput] = useState(false);
+                const [manualBarcode, setManualBarcode] = useState('');
+                const [scannerType, setScannerType] = useState('Checking...');
+                const [showDiagnostics, setShowDiagnostics] = useState(false);
+
+                const codeReaderRef = React.useRef(null);
+                const controlsRef = React.useRef(null);
+                const streamRef = React.useRef(null);
+                const animationFrameIdRef = React.useRef(null);
+                const fileInputRef = React.useRef(null);
+
+                const handleFileUpload = async (e) => {
+                    const file = e.target.files[0];
+                    if (!file) return;
+
+                    try {
+                        const imageUrl = URL.createObjectURL(file);
+                        stopCamera();
+
+                        const img = new Image();
+                        img.src = imageUrl;
+                        img.onload = async () => {
+                            try {
+                                const { BrowserMultiFormatReader } = window.ZXingBrowser;
+                                const reader = new BrowserMultiFormatReader();
+                                const result = await reader.decodeFromImageElement(img);
+                                console.log("Found Barcode/QR code from image:", result.getText());
+                                setScannedBarcode(result.getText());
+                                setPage('result');
+                            } catch (err) {
+                                console.warn("Could not decode image:", err);
+                                setError('No barcode/QR code found in image. Please try again or rescan.');
+                            }
+                        };
+                    } catch (err) {
+                        console.error('Error handling upload', err);
+                        setError('Error processing image upload.');
+                    }
+                };
+
+                const handleManualSubmit = (e) => {
+                    e.preventDefault();
+                    if (manualBarcode.trim()) {
+                        stopCamera();
+                        setScannedBarcode(manualBarcode.trim());
+                        setPage('result');
+                    }
+                };
+
+                const switchCamera = () => {
+                    if (devices.length > 1) {
+                        const nextIndex = (activeDeviceIndex + 1) % devices.length;
+                        setActiveDeviceIndex(nextIndex);
+                    }
+                };
+
+                const stopCamera = () => {
+                    if (animationFrameIdRef.current) {
+                        cancelAnimationFrame(animationFrameIdRef.current);
+                        animationFrameIdRef.current = null;
+                    }
+                    if (controlsRef.current) {
+                        controlsRef.current.stop();
+                        controlsRef.current = null;
+                    }
+                    if (streamRef.current) {
+                        streamRef.current.getTracks().forEach(track => track.stop());
+                        streamRef.current = null;
+                    }
+                    if (videoRef.current && videoRef.current.srcObject) {
+                        videoRef.current.srcObject = null;
+                    }
+                };
+
+                // Request camera permission and enumerate devices
+                useEffect(() => {
+                    if (!window.isSecureContext) {
+                        setError("CAMERA BLOCKED: Browsers require HTTPS to access the camera on mobile. Please use the HTTPS tunnel URL or configure Chrome Flags.");
+                        return;
+                    }
+
+                    const loadDevices = async () => {
+                        try {
+                            // Quick stream request to trigger browser permission prompt
+                            const tempStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+                            tempStream.getTracks().forEach(track => track.stop());
+
+                            const allDevices = await navigator.mediaDevices.enumerateDevices();
+                            const videoDevs = allDevices.filter(d => d.kind === 'videoinput');
+                            setDevices(videoDevs);
+
+                            // Auto-select rear camera
+                            const rearCamIndex = videoDevs.findIndex(d => 
+                                d.label.toLowerCase().includes('back') || 
+                                d.label.toLowerCase().includes('environment') ||
+                                d.label.toLowerCase().includes('rear') ||
+                                d.label.toLowerCase().includes('camera 0')
+                            );
+                            if (rearCamIndex !== -1) {
+                                setActiveDeviceIndex(rearCamIndex);
+                            }
+                        } catch (err) {
+                            console.warn("Camera enumeration failed:", err);
+                            // Fallback to basic list
+                            try {
+                                const allDevices = await navigator.mediaDevices.enumerateDevices();
+                                const videoDevs = allDevices.filter(d => d.kind === 'videoinput');
+                                setDevices(videoDevs);
+                            } catch (e) {
+                                console.error(e);
+                            }
+                        }
+                    };
+
+                    loadDevices();
+                }, []);
+
+                // Start active camera & scanning loop
+                useEffect(() => {
+                    let isMounted = true;
+
+                    const start = async () => {
+                        stopCamera();
+                        if (!window.isSecureContext) return;
+
+                        const selectedDevice = devices[activeDeviceIndex];
+                        const deviceId = selectedDevice ? selectedDevice.deviceId : null;
+                        const hasNative = 'BarcodeDetector' in window;
+
+                        const constraints = {
+                            video: deviceId 
+                                ? { deviceId: { exact: deviceId } } 
+                                : { facingMode: { ideal: 'environment' } }
+                        };
+                        constraints.video.width = { ideal: 1280 };
+                        constraints.video.height = { ideal: 720 };
+
+                        try {
+                            if (hasNative) {
+                                setScannerType('Native BarcodeDetector (Fast)');
+                                const stream = await navigator.mediaDevices.getUserMedia(constraints);
+                                streamRef.current = stream;
+
+                                if (videoRef.current) {
+                                    videoRef.current.srcObject = stream;
+                                    await new Promise((resolve) => {
+                                        videoRef.current.onloadedmetadata = () => resolve();
+                                    });
+                                    await videoRef.current.play();
+                                }
+
+                                const supportedFormats = await BarcodeDetector.getSupportedFormats();
+                                const desiredFormats = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'qr_code'];
+                                const formats = desiredFormats.filter(f => supportedFormats.includes(f));
+                                const detector = new BarcodeDetector(formats.length > 0 ? { formats } : {});
+
+                                const detectLoop = async () => {
+                                    if (!isMounted) return;
+                                    try {
+                                        if (videoRef.current && videoRef.current.readyState >= 2) {
+                                            const barcodes = await detector.detect(videoRef.current);
+                                            if (barcodes && barcodes.length > 0) {
+                                                const barcodeVal = barcodes[0].rawValue;
+                                                console.log("Native Barcode Detected:", barcodeVal);
+                                                stopCamera();
+                                                setScannedBarcode(barcodeVal);
+                                                setPage('result');
+                                                return;
+                                            }
+                                        }
+                                    } catch (err) {
+                                        console.warn(err);
+                                    }
+                                    animationFrameIdRef.current = requestAnimationFrame(detectLoop);
+                                };
+                                detectLoop();
+                            } else {
+                                setScannerType('ZXing Library Fallback');
+                                const { BrowserMultiFormatReader } = window.ZXingBrowser;
+                                if (!BrowserMultiFormatReader) {
+                                    throw new Error("ZXing library failed to load.");
+                                }
+
+                                if (!codeReaderRef.current) {
+                                    codeReaderRef.current = new BrowserMultiFormatReader();
+                                }
+
+                                controlsRef.current = await codeReaderRef.current.decodeFromConstraints(
+                                    constraints,
+                                    videoRef.current,
+                                    (result) => {
+                                        if (!isMounted) return;
+                                        if (result) {
+                                            console.log("ZXing Barcode Detected:", result.getText());
+                                            stopCamera();
+                                            setScannedBarcode(result.getText());
+                                            setPage('result');
+                                        }
+                                    }
+                                );
+                            }
+                        } catch (err) {
+                            console.error("Camera start failed, attempting fallback:", err);
+                            // Fallback to default facingMode: environment constraint
+                            try {
+                                const fallbackConstraints = { video: { facingMode: 'environment' } };
+                                if (hasNative) {
+                                    const stream = await navigator.mediaDevices.getUserMedia(fallbackConstraints);
+                                    streamRef.current = stream;
+                                    if (videoRef.current) {
+                                        videoRef.current.srcObject = stream;
+                                        await videoRef.current.play();
+                                    }
+                                    const supportedFormats = await BarcodeDetector.getSupportedFormats();
+                                    const desiredFormats = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'qr_code'];
+                                    const formats = desiredFormats.filter(f => supportedFormats.includes(f));
+                                    const detector = new BarcodeDetector(formats.length > 0 ? { formats } : {});
+                                    const detectLoop = async () => {
+                                        if (!isMounted) return;
+                                        try {
+                                            if (videoRef.current && videoRef.current.readyState >= 2) {
+                                                const barcodes = await detector.detect(videoRef.current);
+                                                if (barcodes && barcodes.length > 0) {
+                                                    stopCamera();
+                                                    setScannedBarcode(barcodes[0].rawValue);
+                                                    setPage('result');
+                                                    return;
+                                                }
+                                            }
+                                        } catch (e) {}
+                                        animationFrameIdRef.current = requestAnimationFrame(detectLoop);
+                                    };
+                                    detectLoop();
+                                } else {
+                                    const { BrowserMultiFormatReader } = window.ZXingBrowser;
+                                    if (!codeReaderRef.current) {
+                                        codeReaderRef.current = new BrowserMultiFormatReader();
+                                    }
+                                    controlsRef.current = await codeReaderRef.current.decodeFromConstraints(
+                                        fallbackConstraints,
+                                        videoRef.current,
+                                        (result) => {
+                                            if (!isMounted) return;
+                                            if (result) {
+                                                stopCamera();
+                                                setScannedBarcode(result.getText());
+                                                setPage('result');
+                                            }
+                                        }
+                                    );
+                                }
+                            } catch (retryErr) {
+                                console.error("Fallback camera initialization failed:", retryErr);
+                                if (isMounted) {
+                                    setError(err.name === 'NotAllowedError' 
+                                        ? "Permission Denied: Please allow camera access in your browser settings."
+                                        : "Camera error: " + retryErr.message);
+                                }
+                            }
+                        }
+                    };
+
+                    start();
+
+                    return () => {
+                        isMounted = false;
+                        stopCamera();
+                    };
+                }, [devices, activeDeviceIndex]);
+
+                // Update Lucide icons whenever state shifts
+                useEffect(() => {
+                    if (window.lucide) {
+                        window.lucide.createIcons();
+                    }
+                }, [isManualInput, showDiagnostics, error, devices]);
+
+                return (
+                    <div className="bg-black h-screen flex flex-col items-center justify-center p-0 relative overflow-hidden">
+                        {/* Close Button */}
+                        <div className="absolute top-4 left-4 z-20" onClick={() => setPage('home')}>
+                            <div className="bg-black/55 p-3 rounded-full backdrop-blur-md cursor-pointer border border-white/10 active:scale-95 transition-all">
+                                <i data-lucide="x" className="text-white w-6 h-6"></i>
+                            </div>
+                        </div>
+
+                        {/* Diagnostics Button */}
+                        <div className="absolute top-4 right-4 z-20" onClick={() => setShowDiagnostics(!showDiagnostics)}>
+                            <div className="bg-black/55 p-3 rounded-full backdrop-blur-md cursor-pointer border border-white/10 active:scale-95 transition-all">
+                                <i data-lucide="info" className="text-white w-6 h-6"></i>
+                            </div>
+                        </div>
+
+                        {/* Diagnostics Overlay */}
+                        {showDiagnostics && (
+                            <div className="absolute top-20 left-4 right-4 z-30 bg-black/85 text-xs text-green-400 p-4 rounded-2xl border border-green-500/30 backdrop-blur-md max-w-xs mx-auto space-y-1 font-mono">
+                                <h4 className="font-bold text-sm text-white mb-2 flex items-center gap-1 border-b border-green-500/20 pb-1">
+                                    <i data-lucide="activity" className="w-4 h-4"></i> Diagnostics Info
+                                </h4>
+                                <p>Secure Context: {window.isSecureContext ? "YES (HTTPS)" : "NO (Insecure)"}</p>
+                                <p>Scanner API: {scannerType}</p>
+                                <p>Total Cameras: {devices.length}</p>
+                                <p>Active Index: #{activeDeviceIndex}</p>
+                                <p className="truncate">Active Label: {devices[activeDeviceIndex]?.label || "Default/Ideal"}</p>
+                                <p className="text-white/60 mt-2 text-[10px]">Tap info icon to hide</p>
+                            </div>
+                        )}
+
+                        {/* Camera Feed */}
+                        <div className="absolute inset-0 w-full h-full">
+                            {error ? (
+                                <div className="flex items-center justify-center h-full text-white text-center p-8 bg-gray-900">
+                                    <div className="max-w-xs">
+                                        <i data-lucide="camera-off" className="w-12 h-12 mx-auto mb-4 text-gray-500"></i>
+                                        <p className="mb-6 font-medium text-sm leading-relaxed">{error}</p>
+                                        <button
+                                            onClick={() => { setError(''); fileInputRef.current?.click(); }}
+                                            className="bg-white/20 px-6 py-3 rounded-full backdrop-blur text-sm hover:bg-white/30 font-semibold mb-4 active:scale-95 transition-all w-full"
+                                        >
+                                            Upload Barcode Image
+                                        </button>
+                                        <button
+                                            onClick={() => setIsManualInput(true)}
+                                            className="bg-green-600 text-white px-6 py-3 rounded-full text-sm hover:bg-green-700 font-semibold active:scale-95 transition-all w-full"
+                                        >
+                                            Enter Barcode Manually
+                                        </button>
+                                    </div>
+                                </div>
+                            ) : (
+                                <video ref={videoRef} autoPlay playsInline muted className="w-full h-full object-cover"></video>
+                            )}
+                        </div>
+
+                        {/* Scanner Actions (Bottom Right Controls) */}
+                        <div className="absolute bottom-10 right-6 z-20 flex flex-col gap-4">
+                            <input
+                                type="file"
+                                accept="image/*"
+                                ref={fileInputRef}
+                                onChange={handleFileUpload}
+                                className="hidden"
+                            />
+                            
+                            {/* Switch Camera Button (only show if multiple inputs available) */}
+                            {devices.length > 1 && (
+                                <div
+                                    onClick={switchCamera}
+                                    className="bg-white/95 p-4 rounded-full shadow-xl backdrop-blur-md cursor-pointer hover:bg-white active:scale-95 transition-all border border-gray-200 flex items-center justify-center"
+                                    title="Switch Camera"
+                                >
+                                    <i data-lucide="refresh-cw" className="text-[#3D6A4D] w-6 h-6"></i>
+                                </div>
+                            )}
+
+                            {/* File Upload Button */}
+                            <div
+                                onClick={() => fileInputRef.current?.click()}
+                                className="bg-white/95 p-4 rounded-full shadow-xl backdrop-blur-md cursor-pointer hover:bg-white active:scale-95 transition-all border border-gray-200 flex items-center justify-center"
+                                title="Upload barcode image"
+                            >
+                                <i data-lucide="image" className="text-[#3D6A4D] w-6 h-6"></i>
+                            </div>
+
+                            {/* Keyboard Manual Input Button */}
+                            <div
+                                onClick={() => setIsManualInput(true)}
+                                className="bg-white/95 p-4 rounded-full shadow-xl backdrop-blur-md cursor-pointer hover:bg-white active:scale-95 transition-all border border-gray-200 flex items-center justify-center"
+                                title="Type barcode manually"
+                            >
+                                <i data-lucide="keyboard" className="text-[#3D6A4D] w-6 h-6"></i>
+                            </div>
+                        </div>
+
+                        {/* Scanner Target Area overlay */}
+                        {!error && !isManualInput && (
+                            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center pointer-events-none">
+                                <div className="w-64 h-40 sm:h-64 border-2 border-white/50 rounded-3xl relative overflow-hidden shadow-[0_0_0_1000px_rgba(0,0,0,0.5)]">
+                                    <div className="absolute top-0 left-0 w-8 h-8 border-t-4 border-l-4 border-[#3D6A4D] rounded-tl-xl"></div>
+                                    <div className="absolute top-0 right-0 w-8 h-8 border-t-4 border-r-4 border-[#3D6A4D] rounded-tr-xl"></div>
+                                    <div className="absolute bottom-0 left-0 w-8 h-8 border-b-4 border-l-4 border-[#3D6A4D] rounded-bl-xl"></div>
+                                    <div className="absolute bottom-0 right-0 w-8 h-8 border-b-4 border-r-4 border-[#3D6A4D] rounded-br-xl"></div>
+                                    <div className="absolute top-1/2 left-0 w-full h-0.5 bg-[#3D6A4D]/80 shadow-[0_0_15px_#3D6A4D] animate-[scan-line_2s_infinite]"></div>
+                                </div>
+                                <p className="text-white/90 font-semibold mt-8 text-sm bg-black/60 px-5 py-2.5 rounded-full backdrop-blur-md tracking-wide">
+                                    Position barcode within the frame
+                                </p>
+                            </div>
+                        )}
+
+                        {/* Manual Entry Modal Dialog */}
+                        {isManualInput && (
+                            <div className="absolute inset-0 z-40 bg-black/75 backdrop-blur-sm flex items-center justify-center p-6">
+                                <div className="bg-white rounded-3xl w-full max-w-sm p-6 shadow-2xl animate-fade-in border border-gray-100">
+                                    <div className="flex justify-between items-center mb-4">
+                                        <h3 className="text-xl font-bold text-gray-800 flex items-center gap-2">
+                                            <i data-lucide="keyboard" className="text-[#3D6A4D]"></i> Manual Barcode
+                                        </h3>
+                                        <button 
+                                            onClick={() => setIsManualInput(false)}
+                                            className="text-gray-400 hover:text-gray-600 p-1"
+                                        >
+                                            <i data-lucide="x" className="w-6 h-6"></i>
+                                        </button>
+                                    </div>
+                                    <form onSubmit={handleManualSubmit}>
+                                        <p className="text-sm text-gray-500 mb-4 leading-relaxed">
+                                            Type the barcode number printed on the package (e.g. 5449000000996).
+                                        </p>
+                                        <div className="mb-6">
+                                            <input
+                                                type="text"
+                                                pattern="[0-9]*"
+                                                inputMode="numeric"
+                                                placeholder="Enter barcode number"
+                                                value={manualBarcode}
+                                                onChange={e => setManualBarcode(e.target.value.replace(/[^0-9]/g, ''))}
+                                                className="w-full px-6 py-4 bg-gray-50 border border-gray-100 rounded-2xl text-gray-800 placeholder-gray-400 focus:outline-none focus:border-[#3D6A4D] focus:ring-1 focus:ring-[#3D6A4D] transition-all font-bold text-center text-lg tracking-widest"
+                                                required
+                                                autoFocus
+                                            />
+                                        </div>
+                                        <div className="flex gap-3">
+                                            <button
+                                                type="button"
+                                                onClick={() => setIsManualInput(false)}
+                                                className="w-1/2 py-3.5 border-2 border-gray-100 rounded-2xl text-gray-500 font-semibold active:scale-95 transition-all text-center"
+                                            >
+                                                Cancel
+                                            </button>
+                                            <button
+                                                type="submit"
+                                                className="w-1/2 py-3.5 bg-green-600 hover:bg-green-700 text-white rounded-2xl font-semibold active:scale-95 transition-all text-center shadow-md shadow-green-200"
+                                            >
+                                                Analyze
+                                            </button>
+                                        </div>
+                                    </form>
+                                </div>
+                            </div>
+                        )}
+                    </div>
+                );
+            };
+
+            return (
+                <div className="mobile-container">
+                    {page === 'login' && <LoginPage />}
+                    {page === 'signup' && <SignUpPage />}
+                    {page === 'profile' && <ProfilePage />}
+                    {page === 'home' && <HomePage setScanner={() => setPage('scanner')} />}
+                    {page === 'scanner' && <ScannerPage />}
+                    {page === 'result' && <ResultPage barcode={scannedBarcode} />}
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+
+</html>
